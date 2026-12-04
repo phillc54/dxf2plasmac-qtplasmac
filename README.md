@@ -1,13 +1,13 @@
-# dxf2plasmac_embedded
+# dxf2plasmac_qtplasmac
 A basic converter from dxf to gcode embedded in a QtPlasmaC tab.
 
-Copy add_dxf2plasmac.py and the dxf2plasmac directory into your QtPlasmaC directory.
+Copy dxf2plasmac_tab.py and the dxf2plasmac directory into your QtPlasmaC directory.
 
 Edit the existing inifile by adding the following to the [DISPLAY] section:
 
-    USER_COMMAND_FILE = add_dxf2plasmac.py.
+    USER_COMMAND_FILE = dxf2plasmac_tab.py.
 
-Note: If you have an existing USER_COMMAND_FILE then you will need to copy the code from add_dxf2plasmac.py into the existing file.
+Note: If you have an existing USER_COMMAND_FILE then you will need to copy the code from dxf2plasmac_tab.py into the existing file.
 
 There are two python libraries required, ezdxf and shapely, these can be installed as follows:
 
