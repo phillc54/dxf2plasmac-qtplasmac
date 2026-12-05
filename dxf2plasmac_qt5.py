@@ -340,7 +340,6 @@ class DXFGUI(QFrame):
         message = ('A basic converter from DXF to QtPlasmaC G-code'
                    '\n'
                    '\nPortions of this software utilize the following:'
-                   '\nLucide Icons <https://lucide.dev>'
                    '\nezdxf library. <https://github.com/mozman/ezdxf>'
                    '\nshapely library <https://github.com/shapely/shapely>'
                    '\n'
@@ -617,7 +616,7 @@ class DXFGUI(QFrame):
 
     def lead_in_length_changed(self, cut, radius, external_cut, layer):
         ''' lead-in length has been changed '''
-        maxi = radius if radius and radius < self.D2P.small_hole and not external_cut else 10
+        maxi = radius if radius and radius < self.D2P.small_hole_dia and not external_cut else 10
         length, ok = QInputDialog.getDouble(self,
                 'Lead-in Length',
                 f'Enter a new lead-in length\nfom 0 to {maxi}',
@@ -698,7 +697,7 @@ class DXFGUI(QFrame):
             if isinstance(path, dict) or path.is_closed:
                 opts.append('External \u2192 Internal' if self.D2P.sequences[layer]['external'][cut] else 'Internal \u2192 External')
                 opts.append('Set As Start Point')
-                if radius and radius > self.D2P.small_hole / 2 or external_cut or not radius:
+                if radius and radius > self.D2P.small_hole_dia / 2 or external_cut or not radius:
                     opts.append('Line \u2192 Arc' if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line' else 'Arc \u2192 Line')
                     if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line':
                         opts.append('Change Lead-in Angle')
@@ -757,7 +756,7 @@ class DXFGUI(QFrame):
         # toolbar at row 0
         self.toolbar = QHBoxLayout()
         self.toolbar.setContentsMargins(0, 0, 0, 0)
-        icon_size = 32
+        icon_size = 48
         pan_step = 50  # pixels per click
         spacing = 24
         # file
