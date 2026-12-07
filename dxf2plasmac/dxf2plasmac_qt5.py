@@ -238,6 +238,7 @@ class DXFGUI(QFrame):
         self.leadin_color = '#3c70f7'
         self.cut_color_external = '#dc0000'
         self.cut_color_internal = '#00dc00'
+        self.spot_color = '#0000dc'
         self.invalid_color  = '#ffff00'
         self.cross_marker_color = '#ff0000'
         self.icon_color = icon_color
@@ -257,6 +258,7 @@ class DXFGUI(QFrame):
             self.show_rapids.setChecked(True)
             self.show_lead_ins.setChecked(True)
             self.show_feeds.setChecked(True)
+            self.show_spots.setChecked(True)
             self.show_shapes.setChecked(True)
             self.status.setText(f'dxf file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
@@ -289,6 +291,7 @@ class DXFGUI(QFrame):
         self.show_rapids.setChecked(True)
         self.show_lead_ins.setChecked(True)
         self.show_feeds.setChecked(True)
+        self.show_spots.setChecked(True)
         self.show_shapes.setChecked(True)
         self.D2P.reload_file()
         if self.error_check():
@@ -308,6 +311,7 @@ class DXFGUI(QFrame):
             self.show_rapids.setChecked(True)
             self.show_lead_ins.setChecked(True)
             self.show_feeds.setChecked(True)
+            self.show_spots.setChecked(True)
             self.show_shapes.setChecked(True)
             self.status.setText(f'project file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
@@ -356,6 +360,7 @@ class DXFGUI(QFrame):
         ''' plot the job '''
         QApplication.setOverrideCursor(Qt.BusyCursor)
         self.plot(self.D2P.shape_points, 'shape', True)
+        self.plot(self.D2P.spot_points, 'spot', False)
         self.plot(self.D2P.cut_points, 'cut', False)
         if self.new_file:
             self.canvas.zoom_all()
@@ -363,8 +368,8 @@ class DXFGUI(QFrame):
 
     def plot(self, points, mode:str='shape', clear:bool=False):
         ''' plot a shape or a cut '''
-        spot_min = 0.04 if self.D2P.units == 'imperial' else 1.0
-        spot = max(max(self.D2P.size[0], self.D2P.size[1]) / 50, spot_min)
+        target_min = 0.04 if self.D2P.units == 'imperial' else 1.0
+        target = max(max(self.D2P.size[0], self.D2P.size[1]) / 50, target_min)
         seq = 0
         # keep pyright quiet
         path = ''
@@ -380,29 +385,33 @@ class DXFGUI(QFrame):
             originPen.setCosmetic(True)
             originBrush = QBrush(Qt.black)
             for angle in [90, 270]:
-                origin = QGraphicsEllipseItem(spot / -2, spot / -2, spot, spot)
+                origin = QGraphicsEllipseItem(target / -2, target / -2, target, target)
                 origin.setStartAngle(angle * 16)
                 origin.setSpanAngle(90 * 16)
                 origin.setPen(originPen)
                 origin.setBrush(originBrush)
                 self.scene.addItem(origin)
-            outer = QGraphicsEllipseItem(spot / -2, spot / -2, spot, spot)
+            outer = QGraphicsEllipseItem(target / -2, target / -2, target, target)
             outer.setPen(originPen)
             self.scene.addItem(outer)
         # iterate through layers
         for layer in self.D2P.layers:
-            # iterate through paths in cut sequence
-            for point in self.D2P.sequences[layer]['cut']:
-                 # shape was too small to offset
-                if not points[layer][point]:
-                    seq += 1
+            # get appropriate cut sequence
+            if mode == 'spot':
+                paths = self.D2P.sequences[layer]['spot']
+            elif mode == 'cut':
+                paths = self.D2P.sequences[layer]['cut']
+            else:
+                paths = self.D2P.sequences[layer]['spot'] + self.D2P.sequences[layer]['cut']
+            # iterate through paths
+            for seq, cut in enumerate(paths):
+                if not points or not points[layer][cut]:
                     continue
                 # iterate through segments
-                for segment in points[layer][point]:
-                    line = points[layer][point][segment]
+                for segment in points[layer][cut]:
+                    line = points[layer][cut][segment]
                     if 'start' not in line:
                         continue
-                    # get x and y, invert y
                     x1 = line['start'][0]
                     y1 = line['start'][1] * -1
                     x2 = line['end'][0]
@@ -410,11 +419,17 @@ class DXFGUI(QFrame):
                     color = (QColor(self.shape_color) if mode == 'shape' else
                              QColor(self.rapid_color) if segment == 0 else
                              QColor(self.leadin_color) if segment == 1 else
-                             QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][point] else
-                             QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][point]['valid'] else
+                             QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][cut] else
+                             QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][cut]['valid'] else
+                             QColor(self.spot_color) if mode == 'spot' else
                              QColor(self.cut_color_internal)
                     )
-                    seg_type = 'rapid' if segment == 0 else 'lead-in' if segment == 1 else 'feed' if mode == 'cut' else 'shape'
+                    seg_type = ('rapid' if segment == 0 else
+                                'lead-in' if segment == 1 else
+                                'spot' if mode == 'spot' else
+                                'feed' if mode == 'cut' else
+                                'shape'
+                    )
                     pen = QPen(color, 2)
                     pen.setCosmetic(True)
                     # rapid segment
@@ -426,10 +441,10 @@ class DXFGUI(QFrame):
                         xc = (x1 + x2) / 2
                         yc = (y1 + y2) / 2
                         ang = math.atan2(y2-y1, x2-x1)
-                        xs = xc + spot * math.cos(ang + math.radians(150))
-                        ys = yc + spot * math.sin(ang + math.radians(150))
-                        xe = xc + spot * math.cos(ang + math.radians(210))
-                        ye = yc + spot * math.sin(ang + math.radians(210))
+                        xs = xc + target * math.cos(ang + math.radians(150))
+                        ys = yc + target * math.sin(ang + math.radians(150))
+                        xe = xc + target * math.cos(ang + math.radians(210))
+                        ye = yc + target * math.sin(ang + math.radians(210))
                         path.moveTo(xs, ys)
                         path.lineTo(xc, yc)
                         path.lineTo(xe, ye)
@@ -455,23 +470,28 @@ class DXFGUI(QFrame):
                         path = QPainterPath()
                         path.moveTo(x1, y1)
                         path.lineTo(x2, y2)
-                    # segment 0 (rapid) is not modifiable therefore selectable
+                    # segment 0 (rapid) is not modifiable therefore not selectable
                     if segment == 0:
                         item = self.scene.addPath(path, pen)
                     else:
-                        item = OutlineCutPath(self, path, self.cross_marker) if mode == 'cut' else OutlinePath(path)
-                        item.setPen(pen)
+                        item = OutlinePath(path) if mode == 'shape' else OutlineCutPath(self, path, self.cross_marker)
+                        # use brush without pen when spotting
+                        if mode == 'spot':
+                            item.setBrush(QBrush(QColor(color), Qt.SolidPattern))
+                            item.setPen(QPen(Qt.NoPen))
+                        # use pen for everything else
+                        else:
+                            item.setPen(pen)
                         if mode == 'cut':
                             item.setFlag(QGraphicsItem.ItemIsSelectable, True)
                         self.scene.addItem(item)
                     # tag all segments
-                    item.setData(TAG_LAYER, layer)#f' {layer}')
+                    item.setData(TAG_LAYER, layer)
                     item.setData(TAG_MODE, mode)
                     item.setData(TAG_SEQUENCE, str(seq))
                     item.setData(TAG_SEGMENT, str(line['seg']))
                     item.setData(TAG_TYPE, seg_type)
                     item.setData(TAG_COLOR, QColor(color).name())
-                seq += 1
         self.hide_paths_by_tag()
         QApplication.restoreOverrideCursor()
 
@@ -486,6 +506,7 @@ class DXFGUI(QFrame):
         if not self.show_rapids.isChecked(): hide_types.append('rapid')
         if not self.show_lead_ins.isChecked(): hide_types.append('lead-in')
         if not self.show_feeds.isChecked(): hide_types.append('feed')
+        if not self.show_spots.isChecked(): hide_types.append('spot')
         if not self.show_shapes.isChecked(): hide_types.append('shape')
         for item in self.scene.items():
             if item == self.cross_marker:
@@ -901,6 +922,11 @@ class DXFGUI(QFrame):
         self.show_feeds.stateChanged.connect(self.hide_paths_by_tag)
         self.show_feeds.setToolTip('Hide feeds paths')
         view_layout.addWidget(self.show_feeds)
+        self.show_spots = QCheckBox(' Spotting Segments')
+        self.show_spots.setChecked(True)
+        self.show_spots.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_spots.setToolTip('Hide spotting paths')
+        view_layout.addWidget(self.show_spots)
         self.show_shapes = QCheckBox(' Shapes')
         self.show_shapes.setChecked(True)
         self.show_shapes.stateChanged.connect(self.hide_paths_by_tag)
@@ -982,3 +1008,12 @@ class DXFGUI(QFrame):
             self.pierce_height.setValue(3)
         self.pierce_delay.setValue(1)
         self.material_select.addItem('1: Default')
+
+        self.D2P.material['nu'] = '1'
+        self.D2P.material['na'] = 'Default'
+        self.D2P.material['ph'] = self.pierce_height.value()
+        self.D2P.material['pd'] = self.pierce_delay.value()
+        self.D2P.material['ch'] = self.cut_height.value()
+        self.D2P.material['fr'] = self.cut_speed.value()
+        self.D2P.material['kw'] = self.kerf_width.value()
+        self.D2P.kerf = float(self.kerf_width.value())
