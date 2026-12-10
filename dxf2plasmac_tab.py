@@ -64,7 +64,7 @@ if hasattr(self.w, 'main_tab_widget'):
         # load the material file
         self.dxf_gui.load_material_file(self.materialFile)
 
-        # set default parameters
+        # set some default parameters
         self.dxf_gui.D2P.lead_type = 'arc'
         self.dxf_gui.D2P.last_cut = (0.0, 0.0)
         self.dxf_gui.D2P.flattening_distance = 0.025
@@ -72,6 +72,7 @@ if hasattr(self.w, 'main_tab_widget'):
         self.dxf_gui.D2P.lead_angle = 45
         self.dxf_gui.D2P.precision = 2
         self.dxf_gui.shape_color = '#808000'
+        self.dxf_gui.origin_marker_color = '#808000'
 
         # tickle conversational so we can get some preferences
         self.CONV.conv_setup(self, self.w)
@@ -113,10 +114,12 @@ if hasattr(self.w, 'main_tab_widget'):
         }
         self.interlockRules = HANDLER.INTERLOCK_RULES.copy()
 
+        # modify eisting export_gcode button to
         # load gcode file in linuxcnc after saving
         def export_gcode():
             self.dxf_gui.export_gcode()
             self.new_load(self.dxf_gui.gcode_file)
+
         export_btn = self.dxf_gui.toolbar.itemAt(1).widget()
         export_btn.clicked.disconnect()
         export_btn.clicked.connect(export_gcode)
