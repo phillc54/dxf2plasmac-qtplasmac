@@ -21,35 +21,44 @@ from ezdxf.path import make_path
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Polygon
 
-VERSION = '0.1.0'
+VERSION = '1.1.0' # Dec 12 2026
 epsilon = 1e-6
 join_style = BufferJoinStyle.round # round, mitre, or bevel
 
 class DXF2Plasmac:
-    def __init__(self, units='metric'):
+    def __init__(self, units='metric', scribe=False):
         self.units = units
+        self.scribe = scribe
         self.paths = {}
         self.shape_points = {}
+        self.scribe_points = {}
+        self.scribe_length = 0
         self.spot_points = {}
         self.cut_points = {}
+        self.cut_length = 0
         self.sequences = {}
         self.layers = []
         self.ignored = []
         self.dxf_file = ''
-        self.loaded_file = ''
+        self.loaded_file = '' # indicates a dxf or project is loaded
         self.lead_type = 'arc'
         self.lead_length = 3.0
         self.last_cut = (0.0, 0.0)
         self.flattening_distance = 0.01
         self.gap_tolerance = 0.01
         self.lead_angle = 45
-        self.precision = 2
         self.small_hole_dia = 32.0
         self.small_hole_speed = 60
         self.small_hole_type = 0
         self.spot_diameter = 0
-        unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'
-        blend = 0.004 if self.units == 'imperial' else 0.1
+        if self.units == 'imperial':
+            self.precision = 4
+            unit = 'G20 ; units in inches'
+            blend = 0.004
+        else:
+            self.precision = 3
+            unit = 'G21 ; units in millimeters'
+            blend = 0.1
         self.pre_amble = (
             f'{unit}\n'
             'G40 ; cancel cutter compensation\n'
@@ -113,6 +122,7 @@ class DXF2Plasmac:
             if self.spot_diameter:
                 self._set_spotting_paths()
             self.get_points('shape')
+            self.get_points('scribe')
             self.get_points('spot')
             self.get_points('cut')
 
@@ -125,15 +135,21 @@ class DXF2Plasmac:
             self.doc = data['doc']
             self.paths = data['paths']
             self.shape_points = data['shape_points']
-            self.cut_points = data['cut_points']
             self.spot_points = data['spot_points']
+            self.cut_points = data['cut_points']
             self.sequences = data['sequences']
             self.ignored = data['ignored']
             self.layers = data['layers']
             self.size = data['size']
             self.spot_diameter = data['spot_diameter']
             self.small_hole_type = data['small_hole_type']
-            # NOTE: if we add to this in future then we need to work it so that it is backwards compatible
+            # scribe did not exist before V1.1
+            if 'scribe_points' in data:
+                self.scribe_points = data['scribe_points']
+            else:
+                self.scribe_points = {}
+                for layer in self.layers:
+                    self.sequences[layer]['scribe'] = []
         except Exception as e:
             self.error = f'{type(e).__name__} opening project {Path(file).name}\n{e}'
             return
@@ -148,15 +164,15 @@ class DXF2Plasmac:
             'doc': self.doc,
             'paths': self.paths,
             'shape_points': self.shape_points,
-            'cut_points': self.cut_points,
+            'scribe_points': self.scribe_points,
             'spot_points': self.spot_points,
+            'cut_points': self.cut_points,
             'sequences': self.sequences,
             'ignored': self.ignored,
             'layers': self.layers,
             'size': self.size,
             'spot_diameter': self.spot_diameter,
             'small_hole_type': self.small_hole_type
-            # NOTE: if we add to this in future then we need to work it so that it is backwards compatible
         }
         try:
             with open(file, 'wb') as f:
@@ -169,7 +185,7 @@ class DXF2Plasmac:
         ''' load a dxf file, convert entities to paths, and build cut sequences '''
         self._dxf_to_paths()
         for layer in self.layers:
-            self.sequences[layer] = {'cut': [], 'spot': [], 'start': {}, 'external': {}, 'lead-in': {},}
+            self.sequences[layer] = {'cut': [], 'scribe': [], 'spot': [], 'start': {}, 'external': {}, 'lead-in': {},}
             for n in self.paths[layer]:
                 self.sequences[layer]['cut'].append(n)
                 # circles start at 0 degrees; lines start at segment 0
@@ -343,6 +359,16 @@ class DXF2Plasmac:
                     self.sequences[layer]['spot'].append(key)
                     first_cut += 1
 
+    def add_scribe_path(self, layer, cut):
+        if cut in self.sequences[layer]['cut']:
+            self.sequences[layer]['cut'].remove(cut)
+            self.sequences[layer]['scribe'].append(cut)
+
+    def remove_scribe_path(self, layer, cut):
+        if cut in self.sequences[layer]['scribe']:
+            self.sequences[layer]['scribe'].remove(cut)
+            self.sequences[layer]['cut'].insert(cut, cut)
+
 # changes #####################################################################
     def toggle_side(self, layer, cut):
         self.sequences[layer]['external'][cut] = not self.sequences[layer]['external'][cut]
@@ -403,14 +429,34 @@ class DXF2Plasmac:
         except ValueError:
             pass
 
+    def change_scribe(self, state, layer, cut):
+        if state:
+            self.sequences[layer]['cut'].remove(cut)
+            self.sequences[layer]['scribe'].append(cut)
+        else:
+            self.sequences[layer]['scribe'].remove(cut)
+            self.sequences[layer]['cut'].insert(cut, cut)
+        self.get_points('scribe')
+        self.get_points('spot')
+        self.get_points('cut')
 
 # point gathering #############################################################
     def get_points(self, mode: str, reset=False):
         self.error = ''
         self.warning = []
         points = {}
+        length = 0
+        if mode == 'scribe':
+            self.scribe_length = 0
+        elif mode ==  'cut':
+            self.cut_length = 0
         last_cut = (0.0, 0.0)
-        if mode == 'cut' and self.spot_points:
+        if mode == 'spot' and self.scribe_points:
+            ll = next(reversed(self.scribe_points)) # last layer
+            lc = next(reversed(self.scribe_points[ll])) # last cut
+            ls = 2 # last segment
+            last_cut = self.scribe_points[ll][lc][ls]['end']
+        elif mode == 'cut' and self.spot_points:
             ll = next(reversed(self.spot_points)) # last layer
             lc = next(reversed(self.spot_points[ll])) # last cut
             ls = 2 # last segment
@@ -418,21 +464,31 @@ class DXF2Plasmac:
         for layer in self.layers:
             if layer in self.ignored:
                 continue
-            if mode == 'spot':
+            if mode == 'scribe':
+                paths = self.sequences[layer]['scribe']
+                if not paths: continue
+            elif mode == 'spot':
                 paths = self.sequences[layer]['spot']
                 if not paths: continue
             elif mode == 'cut':
                 paths = self.sequences[layer]['cut']
                 if not paths: continue
             else:
-                paths = self.sequences[layer]['spot'] + self.sequences[layer]['cut']
+                paths = self.sequences[layer]['scribe'] + self.sequences[layer]['spot'] + self.sequences[layer]['cut']
                 if not paths: continue
             points[layer] = {}
             for n in paths:
-                points[layer][n], last_cut, warning, error = self._path_to_points(mode, self.paths[layer][n], layer, n, last_cut, reset)
+                points[layer][n], last_cut, length, warning, error = self._path_to_points(mode, self.paths[layer][n], layer, n, last_cut, reset)
                 self.warning.extend(warning)
                 self.error = error
-        if mode == 'spot':
+                if length:
+                    if mode == 'scribe':
+                        self.scribe_length += length
+                    elif mode == 'cut':
+                        self.cut_length += length
+        if mode == 'scribe':
+            self.scribe_points = points
+        elif mode == 'spot':
             self.spot_points = points
         elif mode == 'cut':
             self.cut_points = points
@@ -446,6 +502,7 @@ class DXF2Plasmac:
         l_angle = self.sequences[layer]['lead-in'][path_num]['angle']
         arc_lead = self.sequences[layer]['lead-in'][path_num]['type'] == 'arc'
         points_dict = {}
+        length = 0
         error = ''
         warning = []
         # circles
@@ -454,7 +511,14 @@ class DXF2Plasmac:
             xc = path['cp'][0]
             yc = path['cp'][1]
             # spot this hole
-            if mode == 'spot':
+            if mode == 'scribe':
+                r = path['r']
+                # write points
+                points_dict[0] = {'seg': 0, 'start': last_cut, 'end': (xc + r, yc)}
+                points_dict[1] = {'seg': 1}
+                points_dict[2] = {'seg': 2, 'start': (xc + r, yc), 'end': (xc + r, yc), 'cp': (xc, yc), 'r': r, 'g': 3}
+                self.sequences[layer]['lead-in'][path_num]['type'] = 'line'
+            elif mode == 'spot':
                 r = 0.002 if self.units == 'imperial' else 0.5
                 points_dict[0] = {'seg': 0, 'start': last_cut, 'end': (xc, yc)}
                 points_dict[1] = {'seg': 1, 'start': (xc, yc), 'end': (xc, yc)}
@@ -470,6 +534,7 @@ class DXF2Plasmac:
                 ll = min(l_length, r)
                 # external is clockwise
                 g = 2 if external_cut else 3
+                # lead-ins are counter clockwise
                 lg = 3
                 # circle start point
                 xs = xc + r * math.cos(math.radians(ang))
@@ -512,13 +577,15 @@ class DXF2Plasmac:
                         arc_data = {'cp': (lead_cp_x, lead_cp_y), 'r': lr, 'sa': lead_start_angle, 'e': 90, 'g': lg}
                         points_dict[1].update(arc_data)
                     points_dict[2] = {'seg': 2, 'start': (xs, ys), 'end': (xs, ys), 'cp': (xc, yc), 'r': r, 'g': g}
-            # shape path
+            # shape or scribe path
             else:
                 r = path['r']
                 # write points
                 points_dict[0] = {'seg': 0}
                 points_dict[1] = {'seg': 1}
                 points_dict[2] = {'seg': 2, 'start': (xc + r, yc), 'end': (xc + r, yc), 'cp': (xc, yc), 'r': r}
+            if mode in ['cut', 'scribe']:
+                length = math.pi * 2 * r
         # lines
         else:
             # these are to keep pyright quiet
@@ -543,6 +610,10 @@ class DXF2Plasmac:
             # set counter clockwise and internal as the default
             if not external_cut:
                 vertices.reverse()
+
+            if mode in ['cut', 'scribe']:
+                length = self.vertices_length(vertices, path.is_closed)
+
             # create list of segments, empty points at 0 and 1 to account for rapid and lead-in
             segments = [[], []]
             for n, v in enumerate(vertices):
@@ -550,7 +621,8 @@ class DXF2Plasmac:
                     segments.append([v, vertices[n + 1]])
             seg_list = list(range(len(segments)))
             s_list = []
-            if mode == 'cut':
+            # if mode == 'cut':
+            if mode in ['cut', 'scribe']:
                 idx = self.sequences[layer]['start'][path_num] if not reset else 0
                 self.sequences[layer]['lead-in'][path_num]['valid'] = True
                 if idx==0:
@@ -582,6 +654,8 @@ class DXF2Plasmac:
                         # segment mid point
                         xm = (xs + xe) / 2
                         ym = (ys + ye) / 2
+                        if mode == 'scribe':
+                            break
                         # segment angle
                         ang = math.atan2(ye - ys, xe - xs)
                         # get lead-in points
@@ -640,8 +714,12 @@ class DXF2Plasmac:
                                     idx = 2
                         else:
                             break
-                    segments[0] = [last_cut, (lxs, lys)]
-                    segments[1] = [(lxs, lys), (xm, ym)]
+                    if mode == 'scribe':
+                        segments[0] = [last_cut, (xm, ym)]
+                        segments[1] = [(xm, ym), (xm, ym)]
+                    else:
+                        segments[0] = [last_cut, (lxs, lys)]
+                        segments[1] = [(lxs, lys), (xm, ym)]
                     segments[idx][0] = (xm, ym)
                     segments.append([(xs, ys), (xm, ym)])
                     s_list.append(len(s_list))
@@ -669,40 +747,47 @@ class DXF2Plasmac:
         last_cut = (last_cut[0], last_cut[1])
         if error:
             warning = []
-        return points_dict, last_cut, warning, error
+        return points_dict, last_cut, length, warning, error
+
+    def vertices_length(self, vertices, closed):
+        pts = [Vec2(v) for v in vertices]
+        if len(pts) < 2:
+            return 0.0
+        total = sum(pts[i].distance(pts[i + 1]) for i in range(len(pts) - 1))
+        if closed:
+            total += pts[-1].distance(pts[0])
+        return total
 
 # gcode stuff #################################################################
     def write_gcode(self, gcode_file: str):
         self.error = ''
         self.warning = []
-        nu = self.material['nu']
-        na = self.material['na']
-        ph = self.material['ph']
-        pd = self.material['pd']
-        ch = self.material['ch']
-        fr = self.material['fr']
-        kw = self.material['kw']
-        spot_code, cut_code = self._gcode_from_points()
+        suffix = 'in' if self.units == 'imperial' else 'mm'
         gcode = [f'; {Path(gcode_file).name} by dxf2plasmac']
-        gcode.append(f'; {str(datetime.now()).rsplit(":", 1)[0]}\n')
+        gcode.append(f'; {str(datetime.now()).rsplit(":", 1)[0]}')
+        gcode.append('')
+        gcode.append('; Statistics **********************************')
+        gcode.append('')
+        gcode.append('; Pre Amble ***********************************')
         if '\\n' in self.pre_amble:
             code = self.pre_amble.split('\\n')
             gcode.extend(code)
         else:
             gcode.append(f'{self.pre_amble}')
         gcode.append('')
-        if spot_code:
-            gcode.append('F99999 ; fast motion for spotting\n')
-            gcode.extend(spot_code)
-        if cut_code:
-            gcode.append('; configure a temporary material')
-            gcode.append(f'(o=0, nu={nu}, na={na}, ph={ph}, pd={pd}, ch={ch}, fr={fr}, kw={kw})\n')
-            if self.small_hole_type:
-                gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
-                gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
-                gcode.append(f'#<holes> = {self.small_hole_type} ; reduce velocity  for small holes\n')
-            gcode.append('F#<_hal[plasmac.cut-feed-rate]> ; set feed rate\n')
-            gcode.extend(cut_code)
+        if self.spot_points:
+            code, spots = self.get_spot_code()
+            gcode.extend(code)
+            gcode.insert(4, f'; {spots} spots')
+        if self.scribe_points:
+            code, scribes = self.get_cut_code('scribe', self.scribe_points)
+            gcode.extend(code)
+            gcode.insert(4, f'; {scribes} {"scribe" if scribes == 1 else "scribes"} = {self.scribe_length:,.0f} {suffix}')
+        if self.cut_points:
+            code, cuts = self.get_cut_code('cut', self.cut_points)
+            gcode.extend(code)
+            gcode.insert(4, f'; {cuts} {"cut" if cuts == 1 else "cuts"} = {self.cut_length:,.0f} {suffix}')
+        gcode.append('; Post Amble **********************************')
         if '\\n' in self.post_amble:
             code = self.post_amble.split('\\n')
             gcode.extend(code)
@@ -718,28 +803,18 @@ class DXF2Plasmac:
         except Exception as e:
             self.error = f'{type(e).__name__} writing gcode file {Path(gcode_file).name} \n{e}'
 
-    def _gcode_from_points(self):
-        spot_code = []
-        cut_code = []
+    def get_cut_code(self, mode, point_dict):
+        code = []
+        cuts = 0
+        tool = '$1' if mode == 'scribe' else '$0'
         for layer in self.layers:
             if layer not in self.ignored:
-                for index, cut in enumerate(self.sequences[layer]['spot']):
-                    points = self.spot_points[layer][cut]
-                    spot_code.append(f'; layer:{layer}, spot:{index + 1}')
-                    spot_code.append('G00' +
-                        f' X{points[0]["end"][0]:.{self.precision}f}' +
-                        f' Y{points[0]["end"][1]:.{self.precision}f}' +
-                        ' ; rapid to start'
-                    )
-                    spot_code.append('M03 $2 S1 ; start spot')
-                    spot_code.append(f'G01 X{points[0]["end"][0] + 0.000001} ; tiny move')
-                    spot_code.append('M05 $2 ; stop spot\n')
-                for index, cut in enumerate(self.sequences[layer]['cut']):
-                    points = self.cut_points[layer][cut]
-                    cut_code.append(f'; layer:{layer}, cut:{index + 1}')
+                for index, cut in enumerate(self.sequences[layer][mode]):
+                    points = point_dict[layer][cut]
+                    code.append(f'; layer:{layer}, {mode}:{index + 1}')
                     raw = [p for p in points]
                     if len(raw) > 3:
-                        s1 = raw[:2] # first two are rapid and lead-in
+                        s1 = [raw[0]] if mode == 'scribe' else raw[:2]
                         s2 = raw[self.sequences[layer]['start'][cut]:-1] # from cut start to second last point
                         s3 = raw[2:self.sequences[layer]['start'][cut]] # from beginning to cut start
                         s4 = [raw[-1]] # last point
@@ -754,7 +829,7 @@ class DXF2Plasmac:
                         if 'cp' in points[s]:
                             i = points[s]['cp'][0] - points[s]['start'][0]
                             j = points[s]['cp'][1] - points[s]['start'][1]
-                            cut_code.append(f'G0{points[s]["g"]}' +
+                            code.append(f'G0{points[s]["g"]}' +
                                 f' X{points[s]["end"][0]:.{self.precision}f}' +
                                 f' Y{points[s]["end"][1]:.{self.precision}f}' +
                                 f' I{i:.{self.precision}f}' +
@@ -764,15 +839,62 @@ class DXF2Plasmac:
                         else:
                             cmd = 'G00' if s == 0 else 'G01'
                             post = ' ; rapid to start' if s == 0 else ''
-                            cut_code.append(f'{cmd}' +
+                            code.append(f'{cmd}' +
                                 f' X{points[s]["end"][0]:.{self.precision}f}' +
                                 f' Y{points[s]["end"][1]:.{self.precision}f}' +
                                 f'{post}'
                             )
                         if s == 0:
-                            cut_code.append('M03 $0 S1 ; start torch')
-                    cut_code.append('M05 $0 ; stop torch\n')
-        return spot_code, cut_code
+                            code.append(f'M03 {tool} S1 ; start {mode}')
+                            cuts += 1
+                    code.append(f'M05 {tool} ; stop {mode}\n')
+        if code:
+            if mode == 'scribe':
+                code.insert(0, 'G43 H0 ; apply offsets for scribe\n')
+                code.insert(0, 'T1 M6 ; select scribe tool')
+                code.insert(0, 'F#<_hal[plasmac.cut-feed-rate]> ; set scribing feed rate\n')
+                code.insert(0, '; Begin Scribing ******************************')
+            else:
+                code.insert(0, 'F#<_hal[plasmac.cut-feed-rate]> ; set cutting feed rate\n')
+                if self.small_hole_type:
+                    code.insert(0, f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
+                    code.insert(0, f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
+                    code.insert(0, f'#<holes> = {self.small_hole_type} ; reduce velocity  for small holes\n')
+                material = (
+                    f'(o=0, '
+                      f'nu={self.material["nu"]}, '
+                      f'na={self.material["na"]}, '
+                      f'ph={self.material["ph"]}, '
+                      f'pd={self.material["pd"]}, '
+                      f'ch={self.material["ch"]}, '
+                      f'fr={self.material["fr"]}, '
+                      f'kw={self.material["kw"]})'
+                )
+                code.insert(0, f'{material}\n')
+                code.insert(0, '; configure a temporary material')
+                code.insert(0, '; Begin Cutting *******************************')
+        return code, cuts
+
+    def get_spot_code(self):
+        code = []
+        spots = 0
+        for layer in self.layers:
+            if layer not in self.ignored:
+                for index, cut in enumerate(self.sequences[layer]['spot']):
+                    points = self.spot_points[layer][cut]
+                    code.append(f'; layer:{layer}, spot:{index + 1}')
+                    code.append('G00' +
+                        f' X{points[0]["end"][0]:.{self.precision}f}' +
+                        f' Y{points[0]["end"][1]:.{self.precision}f}' +
+                        ' ; rapid to start'
+                    )
+                    code.append('M03 $2 S1 ; start spot')
+                    code.append(f'G01 X{points[0]["end"][0] + 0.000001} F99999; tiny fast move')
+                    code.append('M05 $2 ; stop spot\n')
+                    spots += 1
+        if code:
+            code.insert(0, '; Begin Spotting ******************************')
+        return code, spots
 
 # material handling ###########################################################
     def load_materials(self, file):
@@ -831,5 +953,6 @@ class DXF2Plasmac:
         self.material['kw'] = self.material_dict[material]['KERF_WIDTH']
         self.kerf = float(self.material['kw'])
         if self.loaded_file:
+            self.get_points('scribe')
             self.get_points('spot')
             self.get_points('cut')

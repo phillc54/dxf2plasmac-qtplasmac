@@ -47,8 +47,13 @@ if hasattr(self.w, 'main_tab_widget'):
         # units are needed to instantiate dxf2plasmac
         units = 'imperial' if self.units in ['in', 'inch'] else 'metric'
 
+        # scribe status is needed to instantiate dxf2plasmac
+        sx = float(HANDLER.STATUS.stat.toolinfo(1)['xoffset'])
+        sy = float(HANDLER.STATUS.stat.toolinfo(1)['yoffset'])
+        scribe = sx != 0 or sy != 0
+
         # instantiate dxf2plasmac with units and icon color
-        self.dxf_gui = DXFGUI(units, '#ffee06')
+        self.dxf_gui = DXFGUI(units, scribe, '#ffee06')
 
         # insert tab at index #2 containing dxf2plasmac
         self.w.main_tab_widget.insertTab(2, self.dxf_gui, 'DXF CONVERTER')
@@ -70,7 +75,6 @@ if hasattr(self.w, 'main_tab_widget'):
         self.dxf_gui.D2P.flattening_distance = 0.025
         self.dxf_gui.D2P.gap_tolerance = 0.001
         self.dxf_gui.D2P.lead_angle = 45
-        self.dxf_gui.D2P.precision = 2
         self.dxf_gui.shape_color = '#808000'
         self.dxf_gui.origin_marker_color = '#808000'
 
