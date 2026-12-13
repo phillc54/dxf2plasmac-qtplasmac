@@ -623,17 +623,14 @@ class DXF2Plasmac:
             s_list = []
             # if mode == 'cut':
             if mode in ['cut', 'scribe']:
-                idx = self.sequences[layer]['start'][path_num] if not reset else 0
+                idx = 0 if reset else self.sequences[layer]['start'][path_num]
                 self.sequences[layer]['lead-in'][path_num]['valid'] = True
+                idx = min(idx, len(segments)-1) # ensure we are not on the added half segment
                 if idx==0:
                     default = True # use default start segment
                     idx=2
                 else:
                     default = False # use custom start segment
-                s1 = seg_list[:2] # first two are rapid and lead-in
-                s2 = seg_list[idx:] # from index to end
-                s3 = seg_list[2:idx] # from beginning to index
-                s_list = s1 + s2 + s3
                 if path.is_closed:
                     # these are to keep pyright quiet
                     xs, ys, xm, ym, lxs, lys = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
@@ -722,12 +719,17 @@ class DXF2Plasmac:
                         segments[1] = [(lxs, lys), (xm, ym)]
                     segments[idx][0] = (xm, ym)
                     segments.append([(xs, ys), (xm, ym)])
-                    s_list.append(len(s_list))
                 else:
                     segments[0] = [last_cut, (segments[2][0][0], segments[2][0][1])]
                     self.sequences[layer]['start'][path_num] = idx
+                s1 = seg_list[:2] # first two are rapid and lead-in
+                s2 = seg_list[idx:] # from index to end
+                s3 = seg_list[2:idx] # from beginning to index
+                s_list = s1 + s2 + s3
+                if path.is_closed:
+                    s_list.append(len(s_list))
             # add line points to the points dict
-            lst = s_list if mode == 'cut' else seg_list
+            lst = s_list if mode in ['cut', 'scribe'] else seg_list
             for n, s in enumerate(lst):
                 if segments[s]:
                     points_dict[n] = {
@@ -768,26 +770,26 @@ class DXF2Plasmac:
         gcode.append('')
         gcode.append('; Statistics **********************************')
         gcode.append('')
-        gcode.append('; Pre Amble ***********************************')
+        gcode.append('; Preamble ************************************')
         if '\\n' in self.pre_amble:
             code = self.pre_amble.split('\\n')
             gcode.extend(code)
         else:
             gcode.append(f'{self.pre_amble}')
         gcode.append('')
-        if self.spot_points:
-            code, spots = self.get_spot_code()
-            gcode.extend(code)
-            gcode.insert(4, f'; {spots} spots')
         if self.scribe_points:
             code, scribes = self.get_cut_code('scribe', self.scribe_points)
             gcode.extend(code)
             gcode.insert(4, f'; {scribes} {"scribe" if scribes == 1 else "scribes"} = {self.scribe_length:,.0f} {suffix}')
+        if self.spot_points:
+            code, spots = self.get_spot_code()
+            gcode.extend(code)
+            gcode.insert(4, f'; {spots} {"spot" if spots == 1 else "spots"}')
         if self.cut_points:
             code, cuts = self.get_cut_code('cut', self.cut_points)
             gcode.extend(code)
             gcode.insert(4, f'; {cuts} {"cut" if cuts == 1 else "cuts"} = {self.cut_length:,.0f} {suffix}')
-        gcode.append('; Post Amble **********************************')
+        gcode.append('; Postamble ***********************************')
         if '\\n' in self.post_amble:
             code = self.post_amble.split('\\n')
             gcode.extend(code)
@@ -809,42 +811,32 @@ class DXF2Plasmac:
         tool = '$1' if mode == 'scribe' else '$0'
         for layer in self.layers:
             if layer not in self.ignored:
-                for index, cut in enumerate(self.sequences[layer][mode]):
-                    points = point_dict[layer][cut]
-                    code.append(f'; layer:{layer}, {mode}:{index + 1}')
-                    raw = [p for p in points]
-                    if len(raw) > 3:
-                        s1 = [raw[0]] if mode == 'scribe' else raw[:2]
-                        s2 = raw[self.sequences[layer]['start'][cut]:-1] # from cut start to second last point
-                        s3 = raw[2:self.sequences[layer]['start'][cut]] # from beginning to cut start
-                        s4 = [raw[-1]] # last point
-                        segments = s1 + s2 + s3 + s4
-                    else:
-                        segments = raw
-                    # iterate through the segments
-                    for s in segments:
-                        if 'start' not in points[s]:
+                for cut in self.sequences[layer][mode]:
+                    segments = [p for p in point_dict[layer][cut]]
+                    for segment in segments:
+                        point = point_dict[layer][cut][segment]
+                        if 'start' not in point or (segment == 1 and mode == 'scribe'):
                             continue
                         # circles
-                        if 'cp' in points[s]:
-                            i = points[s]['cp'][0] - points[s]['start'][0]
-                            j = points[s]['cp'][1] - points[s]['start'][1]
-                            code.append(f'G0{points[s]["g"]}' +
-                                f' X{points[s]["end"][0]:.{self.precision}f}' +
-                                f' Y{points[s]["end"][1]:.{self.precision}f}' +
+                        if 'cp' in point:
+                            i = point['cp'][0] - point['start'][0]
+                            j = point['cp'][1] - point['start'][1]
+                            code.append(f'G0{point["g"]}' +
+                                f' X{point["end"][0]:.{self.precision}f}' +
+                                f' Y{point["end"][1]:.{self.precision}f}' +
                                 f' I{i:.{self.precision}f}' +
                                 f' J{j:.{self.precision}f}'
                             )
                         # lines
                         else:
-                            cmd = 'G00' if s == 0 else 'G01'
-                            post = ' ; rapid to start' if s == 0 else ''
+                            cmd = 'G00' if segment == 0 else 'G01'
+                            post = ' ; rapid to start' if segment == 0 else ''
                             code.append(f'{cmd}' +
-                                f' X{points[s]["end"][0]:.{self.precision}f}' +
-                                f' Y{points[s]["end"][1]:.{self.precision}f}' +
+                                f' X{point["end"][0]:.{self.precision}f}' +
+                                f' Y{point["end"][1]:.{self.precision}f}' +
                                 f'{post}'
                             )
-                        if s == 0:
+                        if segment == 0:
                             code.append(f'M03 {tool} S1 ; start {mode}')
                             cuts += 1
                     code.append(f'M05 {tool} ; stop {mode}\n')
@@ -854,6 +846,8 @@ class DXF2Plasmac:
                 code.insert(0, 'T1 M6 ; select scribe tool')
                 code.insert(0, 'F#<_hal[plasmac.cut-feed-rate]> ; set scribing feed rate\n')
                 code.insert(0, '; Begin Scribing ******************************')
+                code.append('T0 M6 ; select torch tool')
+                code.append('G43 H0 ; apply offsets for torch\n')
             else:
                 code.insert(0, 'F#<_hal[plasmac.cut-feed-rate]> ; set cutting feed rate\n')
                 if self.small_hole_type:
@@ -956,3 +950,13 @@ class DXF2Plasmac:
             self.get_points('scribe')
             self.get_points('spot')
             self.get_points('cut')
+
+    def float_2(self, var):
+        ''' only used for debug prints '''
+        if isinstance(var, float):
+            return round(var, 2)
+        elif isinstance(var, dict):
+            return {k: self.float_2(v) for k, v in var.items()}
+        elif isinstance(var, list | tuple):
+            return [self.float_2(i) for i in var]
+        return var
