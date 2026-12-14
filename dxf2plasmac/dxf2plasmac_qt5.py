@@ -540,6 +540,7 @@ class DXFGUI(QStackedWidget):
         if not self.show_lead_ins.isChecked(): hide_types.append('lead-in')
         if not self.show_feeds.isChecked(): hide_types.append('feed')
         if not self.show_spots.isChecked(): hide_types.append('spot')
+        if not self.show_scribes.isChecked(): hide_types.append('scribe')
         if not self.show_shapes.isChecked(): hide_types.append('shape')
         for item in self.scene.items():
             if item == self.cross_marker:

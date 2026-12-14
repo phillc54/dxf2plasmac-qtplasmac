@@ -21,7 +21,7 @@ from ezdxf.path import make_path
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Polygon
 
-VERSION = '1.1.0' # Dec 12 2026
+VERSION = '1.2.0' # Dec 12 2026
 epsilon = 1e-6
 join_style = BufferJoinStyle.round # round, mitre, or bevel
 
@@ -187,7 +187,12 @@ class DXF2Plasmac:
         for layer in self.layers:
             self.sequences[layer] = {'cut': [], 'scribe': [], 'spot': [], 'start': {}, 'external': {}, 'lead-in': {},}
             for n in self.paths[layer]:
-                self.sequences[layer]['cut'].append(n)
+                if layer == 'scribe':
+                    self.sequences[layer]['scribe'].append(n)
+                elif layer == 'spot':
+                    self.sequences[layer]['spot'].append(n)
+                else:
+                    self.sequences[layer]['cut'].append(n)
                 # circles start at 0 degrees; lines start at segment 0
                 self.sequences[layer]['start'][n] = 0
                 self.sequences[layer]['external'][n] = False
@@ -247,66 +252,68 @@ class DXF2Plasmac:
         )
         text_edges = list(edgesmith.edges_from_entities_2d(primitives))
         # build a list of layers containing valid entities
-        entities_by_layer = groupby(
-            entities=msp.query('LINE SPLINE LWPOLYLINE POLYLINE ARC CIRCLE TEXT'),
-            dxfattrib='layer',
-        )
         for layer in self.doc.layers:
-            layer_name = layer.dxf.name
-            layer_entities = entities_by_layer.get(layer_name, [])
-            if layer_entities:
-                self.layers.append(layer_name)
+            if any(e.dxf.layer == layer.dxf.name for e in msp):
+                self.layers.append(layer.dxf.name)
         # store entities by layer
+        entities_by_layer = groupby(msp, dxfattrib='layer')
         for layer in self.layers:
             self.paths[layer] = {}
             layer_entities = entities_by_layer.get(layer, [])
-            lines = [e for e in layer_entities if e.dxftype() == 'LINE']
-            splines = [e for e in layer_entities if e.dxftype() == 'SPLINE']
-            polylines = [e for e in layer_entities if e.dxftype() in ('LWPOLYLINE', 'POLYLINE')]
-            arcs = [e for e in layer_entities if e.dxftype() == 'ARC']
-            circles = [e for e in layer_entities if e.dxftype() == 'CIRCLE']
-            # get edges
-            edges = []
-            edges.extend(
-                edgesmith.edges_from_entities_2d(lines, gap_tol=self.gap_tolerance)
-            )
-            edges.extend(
-                edgesmith.edges_from_entities_2d(splines, gap_tol=self.gap_tolerance)
-            )
-            for polyline in polylines:
-                if isinstance(polyline, (LWPolyline, Polyline)):
-                    edges.extend(
-                        edgesmith.edges_from_entities_2d(
-                            polyline.explode(), gap_tol=self.gap_tolerance
+            # process lines, splines, lwpolylines, polylines, and arcs
+            if layer != 'spot':
+                lines = [e for e in layer_entities if e.dxftype() == 'LINE']
+                splines = [e for e in layer_entities if e.dxftype() == 'SPLINE']
+                polylines = [e for e in layer_entities if e.dxftype() in ('LWPOLYLINE', 'POLYLINE')]
+                arcs = [e for e in layer_entities if e.dxftype() == 'ARC']
+                # get edges
+                edges = []
+                edges.extend(
+                    edgesmith.edges_from_entities_2d(lines, gap_tol=self.gap_tolerance)
+                )
+                edges.extend(
+                    edgesmith.edges_from_entities_2d(splines, gap_tol=self.gap_tolerance)
+                )
+                for polyline in polylines:
+                    if isinstance(polyline, (LWPolyline, Polyline)):
+                        edges.extend(
+                            edgesmith.edges_from_entities_2d(
+                                polyline.virtual_entities(), gap_tol=self.gap_tolerance
+                                              )
                         )
-                    )
-            for entity in arcs:
-                edge = edgesmith.make_edge_2d(entity)
-                if edge is not None:
-                    edges.append(edge)
-            edges.extend(text_edges)
-            # get all edge chains
-            if edges:
-                deposit = edgeminer.Deposit(edges, gap_tol=self.gap_tolerance)
-                chains = edgeminer.find_all_simple_chains(deposit)
-                # make a path from each chain
-                for n, chain in enumerate(chains):
-                    path = ezPath()
-                    for edge in chain:
-                        entity = edge.payload
-                        if entity:
-                            entity_path = make_path(entity)
-                            if edge.is_reverse:
-                                entity_path = entity_path.reversed()
-                            if len(path) == 0:
-                                path = entity_path
-                            else:
-                                path.append_path(entity_path)
-                    # close the path if it is closer than gap_tolerance and not closed
-                    if path.start.isclose(path.end, abs_tol=self.gap_tolerance) and not path.is_closed:
-                        path.close()
-                    self.paths[layer][n] = path
+                for entity in arcs:
+                    edge = edgesmith.make_edge_2d(entity)
+                    if edge is not None:
+                        edges.append(edge)
+                # only add text_edges that belong to the current layer
+                layer_text_edges = [
+                    te for te in text_edges
+                    if te.payload and te.payload.dxf.layer == layer
+                ]
+                edges.extend(layer_text_edges)
+                # get all edge chains
+                if edges:
+                    deposit = edgeminer.Deposit(edges, gap_tol=self.gap_tolerance)
+                    chains = edgeminer.find_all_simple_chains(deposit)
+                    # make a path from each chain
+                    for n, chain in enumerate(chains):
+                        path = ezPath()
+                        for edge in chain:
+                            entity = edge.payload
+                            if entity:
+                                entity_path = make_path(entity)
+                                if edge.is_reverse:
+                                    entity_path = entity_path.reversed()
+                                if len(path) == 0:
+                                    path = entity_path
+                                else:
+                                    path.append_path(entity_path)
+                        # close the path if it is closer than gap_tolerance and not closed
+                        if path.start.isclose(path.end, abs_tol=self.gap_tolerance) and not path.is_closed:
+                            path.close()
+                        self.paths[layer][n] = path
             # process circles
+            circles = [e for e in layer_entities if e.dxftype() == 'CIRCLE']
             start = len(self.paths[layer]) - 1
             for n, circle in enumerate(circles):
                 self.paths[layer][start + n + 1] = {'cp': circle.dxf.center, 'r': circle.dxf.radius}
@@ -314,6 +321,8 @@ class DXF2Plasmac:
     def _set_external_paths(self):
         ''' identify outer contours vs nested internal cutouts '''
         for layer in self.layers:
+            if layer in ['scribe', 'spot']:
+                continue
             polygons = {}
             for key, path in self.paths[layer].items():
                 if isinstance(path, dict): # rough diamond to imitate circles
@@ -351,6 +360,8 @@ class DXF2Plasmac:
 
     def _set_spotting_paths(self):
         for layer in self.layers:
+            if layer in ['scribe', 'spot']:
+                return
             first_cut = 0
             for key, path in self.paths[layer].items():
                 # only process circles
@@ -412,6 +423,8 @@ class DXF2Plasmac:
         self.spot_diameter = spot
         if self.loaded_file:
             for layer in self.layers:
+                if layer == 'spot':
+                    continue
                 # clear existing spotting list
                 for cut in self.sequences[layer]['spot']:
                     self.sequences[layer]['cut'].insert(cut, cut)
@@ -610,10 +623,8 @@ class DXF2Plasmac:
             # set counter clockwise and internal as the default
             if not external_cut:
                 vertices.reverse()
-
             if mode in ['cut', 'scribe']:
                 length = self.vertices_length(vertices, path.is_closed)
-
             # create list of segments, empty points at 0 and 1 to account for rapid and lead-in
             segments = [[], []]
             for n, v in enumerate(vertices):
