@@ -281,7 +281,8 @@ class DXFGUI(QStackedWidget):
             self,
             'Open DXF File',
             filter='DXF File (*.dxf);;Any File (*)',
-            directory=self.current_path
+            directory=self.current_path,
+            options=QFileDialog.DontUseNativeDialog
         )
         if file:
             QApplication.setOverrideCursor(Qt.BusyCursor)
@@ -304,7 +305,8 @@ class DXFGUI(QStackedWidget):
             self,
             'Save GCode File',
             f'{path}.ngc',
-            filter='GCode File (*.ngc);;Any File (*)'
+            filter='GCode File (*.ngc);;Any File (*)',
+            options=QFileDialog.DontUseNativeDialog
         )
         if file:
             self.gcode_file = file
@@ -329,7 +331,8 @@ class DXFGUI(QStackedWidget):
             self,
             'Open Project',
             filter='Project File (*.d2p);;Any File(*)',
-            directory=self.current_path
+            directory=self.current_path,
+            options=QFileDialog.DontUseNativeDialog
         )
         if file:
             QApplication.setOverrideCursor(Qt.BusyCursor)
@@ -355,7 +358,8 @@ class DXFGUI(QStackedWidget):
             self,
             'Save Project',
             f'{path}.d2p',
-            filter='Project File (*.d2p);;(Any File (*)'
+            filter='Project File (*.d2p);;(Any File (*)',
+            options=QFileDialog.DontUseNativeDialog
         )
         if file:
             QApplication.setOverrideCursor(Qt.BusyCursor)
@@ -374,7 +378,7 @@ class DXFGUI(QStackedWidget):
             '\n'
             '\nLicensing info for these can be found in ATTRIBUTIONS.md'
         )
-        mb = QMessageBox()
+        mb = QMessageBox(self)
         mb.setIcon(QMessageBox.Information)
         mb.setText(title)
         mb.setInformativeText(message)

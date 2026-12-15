@@ -21,7 +21,7 @@ from ezdxf.path import make_path
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Polygon
 
-VERSION = '1.3.0' # Dec 15 2026
+VERSION = '1.3.1' # Dec 15 2026
 epsilon = 1e-6
 join_style = BufferJoinStyle.round # round, mitre, or bevel
 
@@ -266,6 +266,10 @@ class DXF2Plasmac:
         for layer in self.doc.layers:
             if any(e.dxf.layer == layer.dxf.name for e in msp):
                 self.layers.append(layer.dxf.name)
+            # ensure scribe and spot appear first if they exist
+            for layer in ['spot', 'scribe']:
+                if layer in self.layers:
+                    self.layers.insert(0, self.layers.pop(self.layers.index(layer)))
         # store entities by layer
         entities_by_layer = groupby(msp, dxfattrib='layer')
         for layer in self.layers:
