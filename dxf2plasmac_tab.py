@@ -84,7 +84,7 @@ if hasattr(self.w, 'main_tab_widget'):
 
         # widen these two as QtPlasmaC styles make the child widgets quite a bit larger than standard
         self.dxf_gui.sidebar_container.setFixedWidth(220)
-        self.dxf_gui.menu_width = 190
+        self.dxf_gui.menu_width = 200
 
         # set up the disabling hal pin
         # not sure why I added these after all the work to add the tab

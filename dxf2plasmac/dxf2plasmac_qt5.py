@@ -540,7 +540,7 @@ class DXFGUI(QStackedWidget):
         if not self.show_lead_ins.isChecked(): hide_types.append('lead-in')
         if not self.show_feeds.isChecked(): hide_types.append('feed')
         if not self.show_spots.isChecked(): hide_types.append('spot')
-        if not self.show_scribes.isChecked(): hide_types.append('scribe')
+        if self.D2P.scribe and not self.show_scribes.isChecked(): hide_types.append('scribe')
         if not self.show_shapes.isChecked(): hide_types.append('shape')
         for item in self.scene.items():
             if item == self.cross_marker:
@@ -599,6 +599,8 @@ class DXFGUI(QStackedWidget):
         ''' create layer checkboxes in the sidebar '''
         self.clear_layout(self.layer_layout)
         for layer in self.D2P.layers:
+            if layer == 'scribe' and not self.D2P.scribe:
+                continue
             check = QCheckBox(f' {layer}')
             if layer not in self.D2P.ignored:
                 check.setChecked(True)
@@ -681,20 +683,23 @@ class DXFGUI(QStackedWidget):
         if ok and new_seq != seq + 1:
             self.D2P.change_cut_sequence(mode, layer, cut, new_seq)
 
-    def start_segment_changed(self, layer, cut, segment, global_pos):
+    # def cut_start_changed(self, layer, cut, segment, pos):
+    def cut_start_changed(self, mode, layer, cut, segment):
         ''' start segment has been changed '''
-        data = self.D2P.cut_points[layer][cut][int(segment)]
+        x = self.cross_marker.x() if self.cross_marker is not None else 0
+        y = self.cross_marker.y() if self.cross_marker is not None else 0
+        pos = (x, -y)
+        if mode == 'scribe':
+            data = self.D2P.scribe_points[layer][cut][int(segment)]
+        else:
+            data = self.D2P.cut_points[layer][cut][int(segment)]
         # circle
         if 'cp' in data:
-            pos = self.get_path_coord_from_global(global_pos)
-            ang = math.atan2(-pos.y()-data['cp'][1], pos.x()-data['cp'][0])
-            self.D2P.change_start_angle(layer, cut, math.degrees(ang))
+            ang = math.atan2(pos[1]-data['cp'][1], pos[0]-data['cp'][0])
+            self.D2P.change_cut_start_angle(mode, layer, cut, math.degrees(ang))
         # line
         else:
-            last_segment = next(reversed(self.D2P.cut_points[layer][cut]))
-            if int(segment) == last_segment:
-                return
-            self.D2P.change_start_segment(layer, cut, int(segment))
+            self.D2P.change_cut_start_position(mode, layer, cut, int(segment), pos)
 
     def lead_in_length_changed(self, cut, radius, external_cut, layer):
         ''' lead-in length has been changed '''
@@ -779,10 +784,12 @@ class DXFGUI(QStackedWidget):
             opts = []
             if segment == 0:
                 return
-            title = f'Cut: #{seq + 1}'
+            title = f'Layer: {layer}, {mode.capitalize()}: #{seq + 1}'
             if mode == 'scribe':
                 opts.append('Change Scribe Sequence')
-                opts.append('Scribe \u2192 Cut')
+                opts.append('Set As Start Point')
+                if layer != 'scribe':
+                    opts.append('Scribe \u2192 Cut')
             elif mode == 'spot':
                 opts.append('Change Spot Sequence')
             else:
@@ -810,7 +817,7 @@ class DXFGUI(QStackedWidget):
                 case 'Internal \u2192 External' | 'External \u2192 Internal':
                     self.D2P.toggle_side(layer, cut)
                 case 'Set As Start Point':
-                    self.start_segment_changed(layer, cut, segment, position)
+                    self.cut_start_changed(mode, layer, cut, segment)
                 case 'Line \u2192 Arc' | 'Arc \u2192 Line':
                     self.D2P.toggle_lead(layer, cut)
                 case 'Change Lead-in Length':

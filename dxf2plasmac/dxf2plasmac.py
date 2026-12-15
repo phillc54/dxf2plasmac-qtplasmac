@@ -21,7 +21,7 @@ from ezdxf.path import make_path
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Polygon
 
-VERSION = '1.2.0' # Dec 12 2026
+VERSION = '1.3.0' # Dec 15 2026
 epsilon = 1e-6
 join_style = BufferJoinStyle.round # round, mitre, or bevel
 
@@ -143,13 +143,23 @@ class DXF2Plasmac:
             self.size = data['size']
             self.spot_diameter = data['spot_diameter']
             self.small_hole_type = data['small_hole_type']
-            # scribe did not exist before V1.1
+            # scribe did not exist before V1.1.0
             if 'scribe_points' in data:
                 self.scribe_points = data['scribe_points']
             else:
                 self.scribe_points = {}
                 for layer in self.layers:
                     self.sequences[layer]['scribe'] = []
+            # self.sequences[layer] 'start' changed to 'cut_start' in V1.3.0
+            for layer in self.layers:
+                if 'cut_start' in self.sequences[layer]:
+                    break
+                else:
+                    self.sequences[layer]['cut_start'] = {}
+                    for cut in self.sequences[layer]['start']:
+                        data = self.sequences[layer]['start'][cut]
+                        self.sequences[layer]['cut_start'][cut] = {'segment': data, 'coord': 0, 'angle': data}
+                    del self.sequences[layer]['start']
         except Exception as e:
             self.error = f'{type(e).__name__} opening project {Path(file).name}\n{e}'
             return
@@ -185,16 +195,17 @@ class DXF2Plasmac:
         ''' load a dxf file, convert entities to paths, and build cut sequences '''
         self._dxf_to_paths()
         for layer in self.layers:
-            self.sequences[layer] = {'cut': [], 'scribe': [], 'spot': [], 'start': {}, 'external': {}, 'lead-in': {},}
+            self.sequences[layer] = {'cut': [], 'scribe': [], 'spot': [], 'cut_start': {}, 'external': {}, 'lead-in': {},}
             for n in self.paths[layer]:
                 if layer == 'scribe':
-                    self.sequences[layer]['scribe'].append(n)
+                    if self.scribe:
+                        self.sequences[layer]['scribe'].append(n)
                 elif layer == 'spot':
                     self.sequences[layer]['spot'].append(n)
                 else:
                     self.sequences[layer]['cut'].append(n)
                 # circles start at 0 degrees; lines start at segment 0
-                self.sequences[layer]['start'][n] = 0
+                self.sequences[layer]['cut_start'][n] = {'segment': 0, 'coord': 0, 'angle': 0}
                 self.sequences[layer]['external'][n] = False
                 self.sequences[layer]['lead-in'][n] = {
                     'type': self.lead_type,
@@ -383,12 +394,12 @@ class DXF2Plasmac:
 # changes #####################################################################
     def toggle_side(self, layer, cut):
         self.sequences[layer]['external'][cut] = not self.sequences[layer]['external'][cut]
-        self.sequences[layer]['start'][cut] = 0
+        self.sequences[layer]['cut_start'][cut] = {'segment': 0, 'coord': 0, 'angle': 0}
         self.sequences[layer]['lead-in'][cut]['type'] = self.lead_type
         self.get_points('cut')
 
     def toggle_lead(self, layer, cut):
-        self.sequences[layer]['start'][cut] = 0
+        self.sequences[layer]['cut_start'][cut] = {'segment': 0, 'coord': 0, 'angle': 0}
         if self.sequences[layer]['lead-in'][cut]['type'] == 'line':
             self.sequences[layer]['lead-in'][cut]['type'] = 'arc'
         else:
@@ -403,10 +414,6 @@ class DXF2Plasmac:
         self.sequences[layer]['lead-in'][cut]['length'] = length
         self.get_points('cut')
 
-    def change_start_angle(self, layer, cut, angle):
-        self.sequences[layer]['start'][cut] = angle
-        self.get_points('cut')
-
     def change_cut_sequence(self, mode, layer, cut, sequence):
         self.sequences[layer][mode].remove(cut)
         self.sequences[layer][mode].insert(sequence - 1, cut)
@@ -415,9 +422,19 @@ class DXF2Plasmac:
         if mode == 'spot':
             self.get_points('cut')
 
-    def change_start_segment(self, layer, cut, segment):
-        self.sequences[layer]['start'][cut] = segment
-        self.get_points('cut')
+    def change_cut_start_angle(self,mode, layer, cut, angle):
+        self.sequences[layer]['cut_start'][cut] = {'segment': 0, 'coord': 0, 'angle': angle}
+        self.get_points(mode)
+
+    def change_cut_start_position(self, mode, layer, cut, segment, pos):
+        if mode == 'scribe':
+            last_segment = next(reversed(self.scribe_points[layer][cut]))
+        else:
+            last_segment = next(reversed(self.cut_points[layer][cut]))
+        if int(segment) == last_segment:
+            segment = self.sequences[layer]['cut_start'][cut]['segment']
+        self.sequences[layer]['cut_start'][cut] = {'segment': segment, 'coord': pos, 'angle': 0}
+        self.get_points(mode)
 
     def change_spot_size(self, spot):
         self.spot_diameter = spot
@@ -526,10 +543,15 @@ class DXF2Plasmac:
             # spot this hole
             if mode == 'scribe':
                 r = path['r']
+                # start angle
+                ang = self.sequences[layer]['cut_start'][path_num]['angle']
+                # circle start point
+                xs = xc + r * math.cos(math.radians(ang))
+                ys = yc + r * math.sin(math.radians(ang))
                 # write points
-                points_dict[0] = {'seg': 0, 'start': last_cut, 'end': (xc + r, yc)}
+                points_dict[0] = {'seg': 0, 'start': last_cut, 'end': (xs, ys)}
                 points_dict[1] = {'seg': 1}
-                points_dict[2] = {'seg': 2, 'start': (xc + r, yc), 'end': (xc + r, yc), 'cp': (xc, yc), 'r': r, 'g': 3}
+                points_dict[2] = {'seg': 2, 'start': (xs, ys), 'end': (xs, ys), 'cp': (xc, yc), 'r': r, 'g': 3}
                 self.sequences[layer]['lead-in'][path_num]['type'] = 'line'
             elif mode == 'spot':
                 r = 0.002 if self.units == 'imperial' else 0.5
@@ -540,7 +562,7 @@ class DXF2Plasmac:
             # cut path
             elif mode == 'cut':
                 # base angle for lead-ins
-                ang = self.sequences[layer]['start'][path_num]
+                ang = self.sequences[layer]['cut_start'][path_num]['angle']
                 # set radius to cut path rather than shape
                 r = path['r'] + offset
                 # lead-in cannot be greater than radius
@@ -634,9 +656,9 @@ class DXF2Plasmac:
             s_list = []
             # if mode == 'cut':
             if mode in ['cut', 'scribe']:
-                idx = 0 if reset else self.sequences[layer]['start'][path_num]
+                idx = 0 if reset else self.sequences[layer]['cut_start'][path_num]['segment']
                 self.sequences[layer]['lead-in'][path_num]['valid'] = True
-                idx = min(idx, len(segments)-1) # ensure we are not on the added half segment
+                idx = min(idx, len(segments)-1) # ensure we are not on the added part segment
                 if idx==0:
                     default = True # use default start segment
                     idx=2
@@ -659,9 +681,15 @@ class DXF2Plasmac:
                         # segment end point
                         xe = segments[idx][1][0]
                         ye = segments[idx][1][1]
+                        # if change cut_start position requested
+                        if self.sequences[layer]['cut_start'][path_num]['coord']:
+                            pos = self.sequences[layer]['cut_start'][path_num]['coord']
+                            xm = pos[0]
+                            ym = pos[1]
                         # segment mid point
-                        xm = (xs + xe) / 2
-                        ym = (ys + ye) / 2
+                        else:
+                            xm = (xs + xe) / 2
+                            ym = (ys + ye) / 2
                         if mode == 'scribe':
                             break
                         # segment angle
@@ -699,7 +727,7 @@ class DXF2Plasmac:
                                 # check leadin start distance from cut
                                 leadins_poly = [Vec2(x, y) for x, y in poly.exterior.coords]
                                 if is_point_in_polygon_2d(Vec2(lxs, lys), leadins_poly) == side:
-                                    self.sequences[layer]['start'][path_num] = idx
+                                    self.sequences[layer]['cut_start'][path_num] = {'segment': idx, 'coord': 0, 'angle': 0}
                                     valid = True
                                     break
                             # valid lead-in so complete the cut
@@ -713,7 +741,7 @@ class DXF2Plasmac:
                                     warning.append(f'Could not find valid lead-in for cut {path_num}')
                                     self.sequences[layer]['lead-in'][path_num]['valid'] = False
                                     idx = 2
-                                    self.sequences[layer]['start'][path_num] = idx
+                                    self.sequences[layer]['cut_start'][path_num] = {'segment': idx, 'coord': 0, 'angle': 0}
                                     break
                                 # decrease the test distance and go again
                                 else:
@@ -732,7 +760,7 @@ class DXF2Plasmac:
                     segments.append([(xs, ys), (xm, ym)])
                 else:
                     segments[0] = [last_cut, (segments[2][0][0], segments[2][0][1])]
-                    self.sequences[layer]['start'][path_num] = idx
+                    self.sequences[layer]['cut_start'][path_num] = idx
                 s1 = seg_list[:2] # first two are rapid and lead-in
                 s2 = seg_list[idx:] # from index to end
                 s3 = seg_list[2:idx] # from beginning to index
