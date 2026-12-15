@@ -21,7 +21,7 @@ from ezdxf.path import make_path
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Polygon
 
-VERSION = '1.3.1' # Dec 15 2026
+VERSION = '1.3.2' # Dec 15 2026
 epsilon = 1e-6
 join_style = BufferJoinStyle.round # round, mitre, or bevel
 
@@ -275,8 +275,14 @@ class DXF2Plasmac:
         for layer in self.layers:
             self.paths[layer] = {}
             layer_entities = entities_by_layer.get(layer, [])
+            # process points
+            if layer == 'spot':
+                points = [e for e in layer_entities if e.dxftype() == 'POINT']
+                for n, point in enumerate(points):
+                    pos = (point.dxf.location.x, point.dxf.location.y)
+                    self.paths[layer][n] = {'cp': pos, 'r': 0}
             # process lines, splines, lwpolylines, polylines, and arcs
-            if layer != 'spot':
+            else:
                 lines = [e for e in layer_entities if e.dxftype() == 'LINE']
                 splines = [e for e in layer_entities if e.dxftype() == 'SPLINE']
                 polylines = [e for e in layer_entities if e.dxftype() in ('LWPOLYLINE', 'POLYLINE')]
