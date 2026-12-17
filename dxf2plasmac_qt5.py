@@ -75,12 +75,12 @@ class Canvas(QGraphicsView):
     ''' QGraphicsView with no scrollbars, with mouse and button zoom/pan '''
     def __init__(self, scene: QGraphicsScene):
         super().__init__(scene)
-        self.setRenderHint(QPainter.Antialiasing)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setTransformationAnchor(QGraphicsView.NoAnchor)
-        self.setResizeAnchor(QGraphicsView.NoAnchor)
-        self.setDragMode(QGraphicsView.NoDrag)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self._is_panning = False
         self._pan_mode_active = True
         self._pan_start = None
@@ -96,7 +96,7 @@ class Canvas(QGraphicsView):
         rect = self.scene().itemsBoundingRect()
         if not rect.isNull():
             rect.adjust(-pad, -pad, pad, pad)
-            self.fitInView(rect, Qt.KeepAspectRatio)
+            self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
     def zoom_step(self, factor, anchor_pos=None):
         ''' zoom by mouse wheel or button steps '''
@@ -122,10 +122,10 @@ class Canvas(QGraphicsView):
     @override
     def mousePressEvent(self, event):
         ''' start pan by right mouse '''
-        if event.button() == Qt.RightButton:
+        if event.button() == Qt.MouseButton.RightButton:
             self._is_panning = True
             self._pan_start = event.pos()
-            self.setCursor(Qt.OpenHandCursor)
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -146,7 +146,7 @@ class Canvas(QGraphicsView):
         ''' end pan by mouse '''
         if self._is_panning:
             self._is_panning = False
-            self.setCursor(Qt.ArrowCursor)
+            self.setCursor(Qt.CursorShape.ArrowCursor)
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -201,7 +201,7 @@ class OutlineCutPath(OutlinePath):
     def paint(self, painter, option, widget=None):
         ''' hide item selection rectangle '''
         opt = QStyleOptionGraphicsItem(option)
-        opt.state &= ~QStyle.State_Selected
+        opt.state &= ~QStyle.StateFlag.State_Selected
         super().paint(painter, opt, widget)
 
     @override
@@ -222,7 +222,7 @@ class OutlineCutPath(OutlinePath):
 
 
 class DXFGUI(QStackedWidget):
-    def __init__(self, units='metric', icon_color='#000000'):
+    def __init__(self, units='metric', scribe=False, icon_color='#000000'):
         super().__init__()
         self.initialized = False
         self.settings = QSettings('QtPlasmaC', 'dxf2plasmac')
@@ -243,12 +243,13 @@ class DXFGUI(QStackedWidget):
         self.cut_color_external = '#dc0000'
         self.cut_color_internal = '#00dc00'
         self.spot_color = '#0000dc'
+        self.scribe_color = '#dc00dc'
         self.invalid_color  = '#ffff00'
         self.cross_marker_color = '#ff0000'
         self.origin_marker_color = '#000000'
         self.icon_color = icon_color
         self.menu_width = 120
-        self.D2P = dxf2plasmac.DXF2Plasmac(units)
+        self.D2P = dxf2plasmac.DXF2Plasmac(units, scribe)
         self._setup_ui()
         self.hole_check.setChecked(self.settings.value('small-holes', False, bool))
         self.spot_size.setValue(self.settings.value('spot-size', 0, float))
@@ -277,12 +278,14 @@ class DXFGUI(QStackedWidget):
     def import_dxf(self):
         ''' load and process a dxf file '''
         file, _ = QFileDialog.getOpenFileName(
-                self,
-                'Open DXF File',
-                filter='DXF File (*.dxf);;Any File (*)',
-                directory=self.current_path)
+            self,
+            'Open DXF File',
+            filter='DXF File (*.dxf);;Any File (*)',
+            directory=self.current_path,
+            options=QFileDialog.Option.DontUseNativeDialog
+        )
         if file:
-            QApplication.setOverrideCursor(Qt.BusyCursor)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             self.set_checkbuttons()
             self.status.setText(f'dxf file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
@@ -299,36 +302,43 @@ class DXFGUI(QStackedWidget):
         ''' write gcode to a file '''
         path = os.path.join(self.current_path, Path(self.D2P.loaded_file).stem)
         file, _ = QFileDialog.getSaveFileName(
-                self,
-                'Save GCode File',
-                f'{path}.ngc',
-                filter='GCode File (*.ngc);;Any File (*)')
+            self,
+            'Save GCode File',
+            f'{path}.ngc',
+            filter='GCode File (*.ngc);;Any File (*)',
+            options=QFileDialog.Option.DontUseNativeDialog
+        )
         if file:
             self.gcode_file = file
-            QApplication.setOverrideCursor(Qt.BusyCursor)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             self.D2P.write_gcode(file)
             self.error_check()
 
     def reload(self, buttons=False):
         ''' reload current file or project '''
-        QApplication.setOverrideCursor(Qt.BusyCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         if buttons:
             self.set_checkbuttons()
         self.D2P.reload_file()
         if self.error_check():
             return
+        self.create_layer_widgets()
+        post = 'in' if self.D2P.units == 'imperial' else 'mm'
+        self.status.setText(f'dxf file: {Path(self.D2P.loaded_file).name}     Size: {self.D2P.size[0]}{post} x {self.D2P.size[1]}{post}')
         # self.new_file = True # if we want to zoom all after reload
         self.do_plot()
 
     def open_project(self):
         ''' open a saved project '''
         file, _ = QFileDialog.getOpenFileName(
-                self,
-                'Open Project',
-                filter='Project File (*.d2p);;Any File(*)',
-                directory=self.current_path)
+            self,
+            'Open Project',
+            filter='Project File (*.d2p);;Any File(*)',
+            directory=self.current_path,
+            options=QFileDialog.Option.DontUseNativeDialog
+        )
         if file:
-            QApplication.setOverrideCursor(Qt.BusyCursor)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             self.set_checkbuttons()
             self.status.setText(f'project file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
@@ -348,40 +358,47 @@ class DXFGUI(QStackedWidget):
         ''' save job as a project '''
         path = os.path.join(self.current_path, Path(self.D2P.loaded_file).stem)
         file, _ = QFileDialog.getSaveFileName(
-                self,
-                'Save Project',
-                f'{path}.d2p',
-                filter='Project File (*.d2p);;(Any File (*)')
+            self,
+            'Save Project',
+            f'{path}.d2p',
+            filter='Project File (*.d2p);;(Any File (*)',
+            options=QFileDialog.Option.DontUseNativeDialog
+        )
         if file:
-            QApplication.setOverrideCursor(Qt.BusyCursor)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             self.current_path = str(Path(file).parent)
             self.D2P.save_project(file)
             self.error_check()
 
     def show_about(self):
         title = f'dxf2plasmac\n\nVersion: {dxf2plasmac.VERSION}'
-        message = ('A basic converter from DXF to QtPlasmaC G-code'
-                   '\n'
-                   '\nPortions of this software utilize the following:'
-                   '\nezdxf library. <https://github.com/mozman/ezdxf>'
-                   '\nshapely library <https://github.com/shapely/shapely>'
-                   '\n'
-                   '\nLicensing info for these can be found in ATTRIBUTIONS.md'
-                  )
-        mb = QMessageBox()
-        mb.setIcon(QMessageBox.Information)
+        message = (
+            'A basic converter from DXF to QtPlasmaC G-code'
+            '\n'
+            '\nPortions of this software utilize the following:'
+            '\nezdxf library. <https://github.com/mozman/ezdxf>'
+            '\nshapely library <https://github.com/shapely/shapely>'
+            '\n'
+            '\nLicensing info for these can be found in ATTRIBUTIONS.md'
+        )
+        mb = QMessageBox(self)
+        mb.setIcon(QMessageBox.Icon.Information)
         mb.setText(title)
         mb.setInformativeText(message)
-        mb.setStandardButtons(QMessageBox.Ok)
+        mb.setStandardButtons(QMessageBox.StandardButton.Ok)
         mb.exec()
 
     def do_plot(self):
         ''' plot the job '''
-        QApplication.setOverrideCursor(Qt.BusyCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         self.last_plot = (0.0, 0.0)
         self.plot(self.D2P.shape_points, 'shape', True)
-        self.plot(self.D2P.spot_points, 'spot', False)
-        self.plot(self.D2P.cut_points, 'cut', False)
+        if self.D2P.scribe_points:
+            self.plot(self.D2P.scribe_points, 'scribe', False)
+        if self.D2P.spot_points:
+            self.plot(self.D2P.spot_points, 'spot', False)
+        if self.D2P.cut_points:
+            self.plot(self.D2P.cut_points, 'cut', False)
         if self.new_file:
             self.canvas.zoom_all()
             self.new_file = False
@@ -407,12 +424,18 @@ class DXFGUI(QStackedWidget):
             # get appropriate cut sequence ignored
             if layer in self.D2P.ignored:
                 continue
-            if mode == 'spot':
+            if mode == 'scribe':
+                paths = self.D2P.sequences[layer]['scribe']
+            elif mode == 'spot':
                 paths = self.D2P.sequences[layer]['spot']
             elif mode == 'cut':
                 paths = self.D2P.sequences[layer]['cut']
             else:
-                paths = self.D2P.sequences[layer]['spot'] + self.D2P.sequences[layer]['cut']
+                # scribe was added in v1.1 and will not be in earlier projects
+                if self.D2P.scribe_points is not None:
+                    paths = self.D2P.sequences[layer]['scribe'] + self.D2P.sequences[layer]['spot'] + self.D2P.sequences[layer]['cut']
+                else:
+                    paths = self.D2P.sequences[layer]['spot'] + self.D2P.sequences[layer]['cut']
             # iterate through paths
             for seq, cut in enumerate(paths):
                 if not points or not points[layer][cut]:
@@ -429,19 +452,23 @@ class DXFGUI(QStackedWidget):
                     y2 = line['end'][1] * -1
                     if mode != 'shape':
                         self.last_plot = (line['end'][0], line['end'][1])
-                    color = (QColor(self.shape_color) if mode == 'shape' else
-                             QColor(self.rapid_color) if segment == 0 else
-                             QColor(self.leadin_color) if segment == 1 else
-                             QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][cut] else
-                             QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][cut]['valid'] else
-                             QColor(self.spot_color) if mode == 'spot' else
-                             QColor(self.cut_color_internal)
+                    color = (
+                        QColor(self.rapid_color) if segment == 0 else
+                        QColor(self.scribe_color) if mode == 'scribe' else
+                        QColor(self.spot_color) if mode == 'spot' else
+                        QColor(self.shape_color) if mode == 'shape' else
+                        QColor(self.leadin_color) if segment == 1 else
+                        QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][cut] else
+                        QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][cut]['valid'] else
+                        QColor(self.cut_color_internal)
                     )
-                    seg_type = ('rapid' if segment == 0 else
-                                'lead-in' if segment == 1 else
-                                'spot' if mode == 'spot' else
-                                'feed' if mode == 'cut' else
-                                'shape'
+                    seg_type = (
+                        'rapid' if segment == 0 else
+                        'lead-in' if segment == 1 else
+                        'scribe' if mode == 'scribe' else
+                        'spot' if mode == 'spot' else
+                        'feed' if mode == 'cut' else
+                        'shape'
                     )
                     pen = QPen(color, 2)
                     pen.setCosmetic(True)
@@ -490,13 +517,13 @@ class DXFGUI(QStackedWidget):
                         item = OutlinePath(path) if mode == 'shape' else OutlineCutPath(self, path, self.cross_marker)
                         # use brush without pen when spotting
                         if mode == 'spot':
-                            item.setBrush(QBrush(QColor(color), Qt.SolidPattern))
-                            item.setPen(QPen(Qt.NoPen))
+                            item.setBrush(QBrush(QColor(color), Qt.BrushStyle.SolidPattern))
+                            item.setPen(QPen(Qt.PenStyle.NoPen))
                         # use pen for everything else
                         else:
                             item.setPen(pen)
-                        if mode in ['cut', 'spot']:
-                            item.setFlag(QGraphicsItem.ItemIsSelectable, True)
+                        if mode in ['cut', 'spot', 'scribe']:
+                            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
                         self.scene.addItem(item)
                     # tag all segments
                     item.setData(TAG_LAYER, layer)
@@ -520,6 +547,7 @@ class DXFGUI(QStackedWidget):
         if not self.show_lead_ins.isChecked(): hide_types.append('lead-in')
         if not self.show_feeds.isChecked(): hide_types.append('feed')
         if not self.show_spots.isChecked(): hide_types.append('spot')
+        if self.D2P.scribe and not self.show_scribes.isChecked(): hide_types.append('scribe')
         if not self.show_shapes.isChecked(): hide_types.append('shape')
         for item in self.scene.items():
             if item == self.cross_marker:
@@ -578,6 +606,8 @@ class DXFGUI(QStackedWidget):
         ''' create layer checkboxes in the sidebar '''
         self.clear_layout(self.layer_layout)
         for layer in self.D2P.layers:
+            if layer == 'scribe' and not self.D2P.scribe:
+                continue
             check = QCheckBox(f' {layer}')
             if layer not in self.D2P.ignored:
                 check.setChecked(True)
@@ -624,14 +654,8 @@ class DXFGUI(QStackedWidget):
 
     def kerf_width_changed(self, value):
         ''' kerf width changed, redraw if required '''
-        try:
-            self.D2P.kerf = float(value)
-            if self.D2P.loaded_file:
-                self.D2P.get_points('cut', True)
-                self.error_check()
-                self.do_plot()
-        except ValueError:
-            pass
+        self.D2P.change_kerf_width(value)
+        self.do_plot()
 
     def hole_check_changed(self):
         self.D2P.small_hole_type = 1 if self.hole_check.isChecked() else 0
@@ -644,7 +668,7 @@ class DXFGUI(QStackedWidget):
             self.do_plot()
 
     def get_path_coord_from_global(self, global_pos) -> QPointF:
-        ''' get pathe real coordinate from the global coordinate '''
+        ''' get path real coordinate from the global coordinate '''
         path = self.selected_item
         viewport_pos = self.canvas.viewport().mapFromGlobal(global_pos)
         scene_pos = self.canvas.mapToScene(viewport_pos)
@@ -666,20 +690,22 @@ class DXFGUI(QStackedWidget):
         if ok and new_seq != seq + 1:
             self.D2P.change_cut_sequence(mode, layer, cut, new_seq)
 
-    def start_segment_changed(self, layer, cut, segment, global_pos):
+    def cut_start_changed(self, mode, layer, cut, segment):
         ''' start segment has been changed '''
-        data = self.D2P.cut_points[layer][cut][int(segment)]
+        x = self.cross_marker.x() if self.cross_marker is not None else 0
+        y = self.cross_marker.y() if self.cross_marker is not None else 0
+        pos = (x, -y)
+        if mode == 'scribe':
+            data = self.D2P.scribe_points[layer][cut][int(segment)]
+        else:
+            data = self.D2P.cut_points[layer][cut][int(segment)]
         # circle
         if 'cp' in data:
-            pos = self.get_path_coord_from_global(global_pos)
-            ang = math.atan2(-pos.y()-data['cp'][1], pos.x()-data['cp'][0])
-            self.D2P.change_start_angle(layer, cut, math.degrees(ang))
+            ang = math.atan2(pos[1]-data['cp'][1], pos[0]-data['cp'][0])
+            self.D2P.change_cut_start_angle(mode, layer, cut, math.degrees(ang))
         # line
         else:
-            last_segment = next(reversed(self.D2P.cut_points[layer][cut]))
-            if int(segment) == last_segment:
-                return
-            self.D2P.change_start_segment(layer, cut, int(segment))
+            self.D2P.change_cut_start_position(mode, layer, cut, int(segment), pos)
 
     def lead_in_length_changed(self, cut, radius, external_cut, layer):
         ''' lead-in length has been changed '''
@@ -706,6 +732,10 @@ class DXFGUI(QStackedWidget):
         if ok:
             self.D2P.change_lead_in_angle(layer, cut, angle)
 
+    def scribe_changed(self, state, cut, layer):
+        self.D2P.change_scribe(state, layer, cut)
+        self.error_check()
+
     def error_check(self):
         ''' display warnings and or errors '''
         QApplication.restoreOverrideCursor()
@@ -728,12 +758,12 @@ class DXFGUI(QStackedWidget):
             option = text
             menu.close()
 
-        menu.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        menu.setWindowModality(Qt.ApplicationModal)
+        menu.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        menu.setWindowModality(Qt.WindowModality.ApplicationModal)
         menu.setFixedWidth(self.menu_width)
         menu.setStyleSheet("QMenu{padding: 0px 0px; margin: 0px} QMenu::item{padding: 4px 4px; margin: 2px}")
         title_label = QLabel(title)
-        title_label.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+        title_label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         title_action = QWidgetAction(menu)
         title_action.setDefaultWidget(title_label)
         menu.addAction(title_action)
@@ -743,7 +773,7 @@ class DXFGUI(QStackedWidget):
                 action = QAction(opt, self)
                 action.triggered.connect(lambda checked=False, a=opt: answer(a))
                 menu.addAction(action)
-        menu.exec_(position)
+        menu.exec(position)
         return option
 
     def show_option_menu(self, position):
@@ -760,8 +790,13 @@ class DXFGUI(QStackedWidget):
             opts = []
             if segment == 0:
                 return
-            title = f'Cut: #{seq + 1}'
-            if mode == 'spot':
+            title = f'Layer: {layer}, {mode.capitalize()}: #{seq + 1}'
+            if mode == 'scribe':
+                opts.append('Change Scribe Sequence')
+                opts.append('Set As Start Point')
+                if layer != 'scribe':
+                    opts.append('Scribe \u2192 Cut')
+            elif mode == 'spot':
                 opts.append('Change Spot Sequence')
             else:
                 opts.append('Change Cut Sequence')
@@ -773,10 +808,14 @@ class DXFGUI(QStackedWidget):
                         if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line':
                             opts.append('Change Lead-in Angle')
                     opts.insert(-1, 'Change Lead-in Length')
+                if self.D2P.scribe:
+                    opts.append('Cut \u2192 Scribe')
             opts.append('Cancel')
             option = self.menu_popup(position, title, opts)
             valid = True
             match option:
+                case 'Change Scribe Sequence':
+                    self.cut_sequence_changed(mode, cut, seq, layer)
                 case 'Change Spot Sequence':
                     self.cut_sequence_changed(mode, cut, seq, layer)
                 case 'Change Cut Sequence':
@@ -784,17 +823,21 @@ class DXFGUI(QStackedWidget):
                 case 'Internal \u2192 External' | 'External \u2192 Internal':
                     self.D2P.toggle_side(layer, cut)
                 case 'Set As Start Point':
-                    self.start_segment_changed(layer, cut, segment, position)
+                    self.cut_start_changed(mode, layer, cut, segment)
                 case 'Line \u2192 Arc' | 'Arc \u2192 Line':
                     self.D2P.toggle_lead(layer, cut)
                 case 'Change Lead-in Length':
                     self.lead_in_length_changed(cut, radius, external_cut, layer)
                 case 'Change Lead-in Angle':
                     self.lead_in_angle_changed(cut, layer)
+                case 'Cut \u2192 Scribe' | 'Scribe \u2192 Cut':
+                    state = option == 'Cut \u2192 Scribe'
+                    self.scribe_changed(state, cut, layer)
                 case _:
                     valid = False
             if valid:
                 self.error_check()
+                # ensure option is complete before plotting
                 QTimer.singleShot(100, self.do_plot)
             self.selected_item = ''
             self.scene.clearSelection()
@@ -813,7 +856,7 @@ class DXFGUI(QStackedWidget):
         path = os.path.join(self.icon_path, image)
         pixmap = QPixmap(path)
         painter = QPainter(pixmap)
-        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
         painter.fillRect(pixmap.rect(), QColor(color))
         painter.end()
         return QIcon(pixmap)
@@ -937,7 +980,7 @@ class DXFGUI(QStackedWidget):
         btn_pan_down.clicked.connect(lambda: self.canvas.pan_step(0, -pan_step))
         btn_pan_down.setToolTip('Pan down')
         self.toolbar.addWidget(btn_pan_down)
-        self.toolbar_spacer = QSpacerItem(40, 20, QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.toolbar_spacer = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.toolbar.addItem(self.toolbar_spacer)
         layout.addLayout(self.toolbar, 0, 0, 1, 2)
         # sidebar at row 1 column 0
@@ -956,7 +999,7 @@ class DXFGUI(QStackedWidget):
         self.layer_layout.setSpacing(12)
         sidebar.addWidget(self.layer_group)
         # spacer
-        sidebar_spacer1 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar_spacer1 = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         sidebar.addItem(sidebar_spacer1)
         # view
         view_tt  = 'View Inhibit\n'
@@ -987,6 +1030,13 @@ class DXFGUI(QStackedWidget):
         self.show_spots.stateChanged.connect(self.hide_paths_by_tag)
         self.show_spots.setToolTip(view_tt)
         view_layout.addWidget(self.show_spots)
+        self.show_scribes = QCheckBox(' Scribe Segments')
+        self.show_scribes.setChecked(True)
+        self.show_scribes.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_scribes.setToolTip(view_tt)
+        view_layout.addWidget(self.show_scribes)
+        if not self.D2P.scribe:
+            self.show_scribes.hide()
         self.show_shapes = QCheckBox(' Shapes')
         self.show_shapes.setChecked(True)
         self.show_shapes.stateChanged.connect(self.hide_paths_by_tag)
@@ -994,7 +1044,7 @@ class DXFGUI(QStackedWidget):
         view_layout.addWidget(self.show_shapes)
         sidebar.addWidget(view_group)
         # spacer
-        sidebar_spacer2 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar_spacer2 = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         sidebar.addItem(sidebar_spacer2)
         # holes
         hole_group = QGroupBox('Holes')
@@ -1007,7 +1057,7 @@ class DXFGUI(QStackedWidget):
         self.hole_check.setToolTip('If checked small holes will cut slower')
         hole_layout.addWidget(self.hole_check, 0, 0, 1, 2)
         spot_size_L = QLabel('Spotting Size')
-        spot_size_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        spot_size_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         spot_size_L.setToolTip('Holes smaller than this will be spotted insead of being cut')
         hole_layout.addWidget(spot_size_L, 1, 0)
         self.spot_size = QDoubleSpinBox()
@@ -1017,7 +1067,7 @@ class DXFGUI(QStackedWidget):
         hole_layout.addWidget(self.spot_size, 1, 1)
         sidebar.addWidget(hole_group)
         # spacer
-        sidebar_spacer3 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar_spacer3 = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         sidebar.addItem(sidebar_spacer3)
         # materials
         material_group = QGroupBox('Material')
@@ -1025,32 +1075,32 @@ class DXFGUI(QStackedWidget):
         material_layout.setContentsMargins(0, 0, 0, 0)
         material_layout.setSpacing(4)
         kerf_width_L = QLabel('Kerf Width')
-        kerf_width_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        kerf_width_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_layout.addWidget(kerf_width_L, 0, 0)
         self.kerf_width = QDoubleSpinBox()
         self.kerf_width.setRange(0, 5)
         self.kerf_width.valueChanged.connect(self.kerf_width_changed)
         material_layout.addWidget(self.kerf_width, 0, 1)
         cut_speed_L = QLabel('CutSpeed')
-        cut_speed_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        cut_speed_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_layout.addWidget(cut_speed_L, 1, 0)
         self.cut_speed = QDoubleSpinBox()
         self.cut_speed.setRange(0, 10000)
         material_layout.addWidget(self.cut_speed, 1, 1)
         cut_height_L = QLabel('Cut Height')
-        cut_height_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        cut_height_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_layout.addWidget(cut_height_L, 2, 0)
         self.cut_height = QDoubleSpinBox()
         self.cut_height.setRange(0, 10)
         material_layout.addWidget(self.cut_height, 2, 1)
         pierce_height_L = QLabel('Pierce Height')
-        pierce_height_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        pierce_height_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_layout.addWidget(pierce_height_L, 3, 0)
         self.pierce_height = QDoubleSpinBox()
         self.pierce_height.setRange(0, 10)
         material_layout.addWidget(self.pierce_height, 3, 1)
         pierce_delay_L = QLabel('Pierce Delay')
-        pierce_delay_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        pierce_delay_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_layout.addWidget(pierce_delay_L, 4, 0)
         self.pierce_delay = QDoubleSpinBox()
         self.pierce_delay.setRange(0, 10)
@@ -1064,17 +1114,17 @@ class DXFGUI(QStackedWidget):
         statusbar.setContentsMargins(0, 0, 0, 0)
         statusbar.setSpacing(8)
         material_L = QLabel('Material')
-        material_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_L.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         material_L.setFixedWidth(84)
         statusbar.addWidget(material_L)
         self.material_select = QComboBox()
         self.material_select.setFixedWidth(200)
         self.material_select.activated.connect(self.material_selected)
         statusbar.addWidget(self.material_select)
-        statusbar_spacer = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        statusbar_spacer = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         statusbar.addItem(statusbar_spacer)
         self.status = QLabel('')
-        self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         statusbar.addWidget(self.status)
         statusbar.addSpacing(8)
         layout.addWidget(statusbar_container, 2, 0, 1, 2)
